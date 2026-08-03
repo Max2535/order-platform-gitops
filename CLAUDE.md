@@ -73,6 +73,13 @@ argocd/
   `replicas` defaults to one, so omitting it undersizes the first rollout.
   `app-prod.yaml` ignores the field afterwards so Argo CD does not fight the
   autoscaler. Both halves are required; either alone is a bug.
+- **`ignoreDifferences` names are the *rendered* names, and they fail silently.**
+  Deployments are release-prefixed (`order-platform-prod-api`); the Services and
+  the database Secret are not. An entry naming a resource that does not exist
+  produces no warning and no error — it ignores nothing, and the omission only
+  surfaces the first time the field it was meant to cover actually drifts.
+  Check any new entry against `kubectl get <kind> -n <namespace>`, not against
+  the template.
 - **Kubernetes probes carry no `host:` field.** The kubelet dials the pod from
   outside, so `host: 127.0.0.1` points it at the node's loopback. That value
   belongs only in the Compose healthcheck, which runs inside the container.

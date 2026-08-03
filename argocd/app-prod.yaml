@@ -54,9 +54,16 @@ spec:
     # spec.replicas to the chart's value and undo whatever the autoscaler just
     # decided — the classic GitOps-versus-HPA fight, which looks like the
     # deployment "randomly scaling down under load".
+    #
+    # The name is the *rendered* one. Deployments are release-prefixed by the
+    # chart, so this is order-platform-prod-api rather than order-platform-api.
+    # `name` here is matched literally: a name that resolves to nothing does not
+    # warn, it silently ignores nothing — and the rule then only reveals itself
+    # as missing the first time the autoscaler moves off the chart's value.
+    # (The Secret above is genuinely unprefixed, so it needs no release name.)
     - group: apps
       kind: Deployment
-      name: order-platform-api
+      name: order-platform-prod-api
       jsonPointers:
         - /spec/replicas
 
