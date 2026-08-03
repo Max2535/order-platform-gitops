@@ -1,0 +1,21 @@
+# Everything in this repository is read by Linux: Argo CD renders the charts,
+# and the manifests are applied into a cluster. `core.autocrlf=true` is the
+# default on most Windows checkouts, and without this it rewrites these files
+# with CRLF on the way out of the index.
+#
+# YAML tolerates CRLF, which is exactly what makes it worth pinning: nothing
+# fails, so a stray carriage return survives into a rendered manifest and only
+# shows up later inside a quoted string or a multi-line block scalar, where it
+# is invisible in a diff.
+#
+# The application repository learned this the expensive way — a CRLF shebang in
+# `mvnw` fails inside a container with a bare "not found" that names neither the
+# file nor the line ending.
+
+* text=auto
+
+*.yaml  text eol=lf
+*.yml   text eol=lf
+*.tpl   text eol=lf
+*.sh    text eol=lf
+*.md    text eol=lf
