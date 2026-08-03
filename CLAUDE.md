@@ -26,10 +26,28 @@ application pipeline — that closes a loop with no exit.
 - **Image tags are `<branch>-<short-sha>`.** Never `latest`. An unpinnable tag
   makes a commit here a dishonest record of what is running, which is the one
   thing this repository exists to be honest about.
-- **`order-dev` auto-syncs. `order-prod` does not.** Promotion is a pull request
-  copying the tag from `values-dev.yaml` into `values-prod.yaml`, merged, then
-  synced by hand in Argo CD. That manual step is the release gate — do not
-  automate it away.
+- **One branch per environment: `dev` (default) and `prod`.** Everything lands
+  on `dev` first — CI's tag bumps, chart changes, the `argocd/` manifests.
+- **Never commit to `prod`. It is only ever fast-forwarded from `dev`.** That is
+  what makes `git log prod..dev` the promotion queue and keeps `prod` a strict
+  ancestor of `dev`, so the two cannot drift. A commit made directly on `prod`
+  breaks both properties at once and there is no clean way back.
+- **Promote by SHA, not by branch.** `git merge --ff-only <sha>`. Merging `dev`
+  takes every commit after the promotion commit too, including chart changes
+  nobody reviewed for production. A branch that only fast-forwards can still
+  fast-forward too far.
+- **The branch decides *when*, the values file decides *what*.** Because prod's
+  content is a prefix of dev's, environments cannot differ by branch content —
+  only by which values file the Application reads. Promoting an image therefore
+  needs a commit *on dev* that edits `values-prod.yaml`.
+- **`order-dev` auto-syncs. `order-prod` does not.** The manual sync is the
+  release gate — do not automate it away.
+- **Deployment tags are cut after Argo CD confirms, never by CI.**
+  `scripts/tag-deployment.ps1` (application repo) reads `status.sync.revision`
+  and refuses unless the Application reports Synced *and* Healthy. Tagging at
+  push time would record that a commit exists, not that it runs — the same
+  class of mistake as polling `/healthz` to prove the API is up. Format:
+  `v0.3.0` for prod (a person picks it), `dev-<yyyy.MM.dd>-<n>` for dev.
 - **One chart, three workloads** (`order-api`, `order-web`, `postgres`).
   Environment differences belong in `values-dev.yaml` / `values-prod.yaml`, not
   in template conditionals that multiply.
@@ -54,14 +72,18 @@ what you meant.
 ```
 charts/order-platform/
   values.yaml         defaults
-  values-dev.yaml     1 replica, debug logging       → auto-synced
-  values-prod.yaml    2 replicas, HPA, tight limits  → manual sync
+  values-dev.yaml     1 replica, debug logging       → read on the dev branch
+  values-prod.yaml    2 replicas, HPA, tight limits  → read on the prod branch
   templates/          deployments, services, postgres, ingress, HPA, probes
 argocd/
   project.yaml        AppProject with source/destination allow-lists
-  app-dev.yaml        automated sync + self-heal
-  app-prod.yaml       manual sync
+  app-dev.yaml        targetRevision dev,  automated sync + self-heal
+  app-prod.yaml       targetRevision prod, manual sync
 ```
+
+Both branches carry the whole tree. Under fast-forward-only promotion that is
+unavoidable, and it is harmless: the `argocd/` manifests are bootstrap input
+applied with `kubectl`, not something Argo CD syncs.
 
 ## Rules the templates encode, which are easy to undo by accident
 

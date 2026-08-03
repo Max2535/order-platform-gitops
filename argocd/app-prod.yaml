@@ -10,7 +10,18 @@ spec:
 
   source:
     repoURL: https://github.com/Max2535/order-platform-gitops.git
-    targetRevision: main
+    # A separate branch, fast-forwarded from `dev` and never committed to
+    # directly. Two properties follow from that and both are load-bearing:
+    #
+    #   git log prod..dev        is exactly the queue waiting to be promoted
+    #   git merge --ff-only dev  fails if prod ever diverged, rather than
+    #                            producing a merge commit that hides the drift
+    #
+    # The usual objection to branch-per-environment is that the branches drift
+    # apart and nobody dares merge. `--ff-only` is what removes that failure
+    # mode: prod is always a strict ancestor of dev, so there is no third state
+    # for the two to disagree about.
+    targetRevision: prod
     path: charts/order-platform
     helm:
       valueFiles:
@@ -25,9 +36,21 @@ spec:
   #
   # Argo CD will show this Application as OutOfSync the moment the merged
   # values-prod.yaml differs from the cluster, and then wait. Somebody has to
-  # look at the diff and press Sync. Promotion is therefore: open a PR copying
-  # the image tags from values-dev.yaml into values-prod.yaml, get it reviewed,
-  # merge, then sync.
+  # look at the diff and press Sync. Promotion is three steps, and the split
+  # between them is deliberate — the branch says WHEN, the values file says
+  # WHAT:
+  #
+  #   1. On `dev`, a reviewed commit copies the image tags from values-dev.yaml
+  #      into values-prod.yaml. Under fast-forward-only promotion, prod's
+  #      content is always a prefix of dev's, so this edit cannot live on the
+  #      prod branch without breaking that property.
+  #   2. git switch prod && git merge --ff-only <that commit's sha>
+  #      Name the SHA, not `dev`. Merging `dev` takes every commit after it too,
+  #      including chart template changes nobody meant to promote — a branch
+  #      that is only ever fast-forwarded still lets you fast-forward too far.
+  #   3. Press Sync here, then record it: scripts/tag-deployment.ps1 -Env prod
+  #      -Version vX.Y.Z, which refuses to tag anything Argo CD does not report
+  #      as Synced and Healthy.
   #
   # The reason to keep it manual in a demo is that it is the question an
   # interviewer asks — "so anything merged goes straight to production?" — and

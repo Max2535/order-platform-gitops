@@ -16,7 +16,11 @@ spec:
     # Tracking a branch, not a tag. In dev the whole point is that CI's tag-bump
     # commit deploys itself; pinning a revision would mean a human step per
     # build, which is what auto-sync is here to remove.
-    targetRevision: main
+    #
+    # `dev` is the default branch of the GitOps repository, so this is also
+    # where chart changes land. Production tracks `prod`, which is only ever
+    # fast-forwarded from here — see app-prod.yaml.
+    targetRevision: dev
     path: charts/order-platform
     helm:
       valueFiles:
