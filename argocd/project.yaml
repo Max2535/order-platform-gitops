@@ -1,0 +1,62 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: order-platform
+  namespace: argocd
+  finalizers:
+    # Without this, deleting the project orphans its Applications rather than
+    # cleaning them up.
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  description: Order platform — dev and prod.
+
+  # An AppProject that can deploy anything anywhere is not a boundary. These
+  # allow-lists are the actual security control in a GitOps setup: Argo CD runs
+  # with wide cluster permissions, so what constrains a compromised or mistaken
+  # Application is the project, not RBAC on the repository.
+  sourceRepos:
+    - https://github.com/*/order-platform-gitops.git
+    - https://github.com/*/order-platform-gitops
+
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: order-dev
+    - server: https://kubernetes.default.svc
+      namespace: order-prod
+
+  # Nothing cluster-scoped. This chart deploys only namespaced objects, so an
+  # Application that suddenly wants to create a ClusterRole is either a mistake
+  # or something worse — and either way it should fail rather than apply.
+  clusterResourceWhitelist: []
+
+  namespaceResourceWhitelist:
+    - group: ''
+      kind: Service
+    - group: ''
+      kind: Secret
+    - group: ''
+      kind: ConfigMap
+    - group: ''
+      kind: ServiceAccount
+    - group: ''
+      kind: PersistentVolumeClaim
+    - group: apps
+      kind: Deployment
+    - group: apps
+      kind: StatefulSet
+    - group: networking.k8s.io
+      kind: Ingress
+    - group: autoscaling
+      kind: HorizontalPodAutoscaler
+    - group: policy
+      kind: PodDisruptionBudget
+
+  # Nobody may sync production by clicking through the UI as themselves. In a
+  # real installation this would name an SSO group; here it documents the shape.
+  roles:
+    - name: developer
+      description: Sync dev, read prod.
+      policies:
+        - p, proj:order-platform:developer, applications, sync, order-platform/order-platform-dev, allow
+        - p, proj:order-platform:developer, applications, get, order-platform/*, allow
+        - p, proj:order-platform:developer, applications, sync, order-platform/order-platform-prod, deny

@@ -1,0 +1,13 @@
+# Helm
+charts/**/charts/
+charts/**/Chart.lock
+*.tgz
+
+# Local rendering output
+rendered/
+
+# OS / IDE
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

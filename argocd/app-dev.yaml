@@ -1,0 +1,63 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: order-platform-dev
+  namespace: argocd
+  finalizers:
+    # Deleting the Application deletes what it deployed. Without this the
+    # workloads stay behind and the cluster quietly accumulates orphans that no
+    # Application claims — which is the state GitOps exists to prevent.
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: order-platform
+
+  source:
+    repoURL: https://github.com/Max2535/order-platform-gitops.git
+    # Tracking a branch, not a tag. In dev the whole point is that CI's tag-bump
+    # commit deploys itself; pinning a revision would mean a human step per
+    # build, which is what auto-sync is here to remove.
+    targetRevision: main
+    path: charts/order-platform
+    helm:
+      valueFiles:
+        - values-dev.yaml
+      # Fail the render rather than silently ignoring a value that no template
+      # reads — which is how a typo'd key gets to look like a working config.
+      ignoreMissingValueFiles: false
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: order-dev
+
+  syncPolicy:
+    automated:
+      # Removes objects deleted from the chart. Off by default in Argo CD, and
+      # leaving it off means the cluster keeps resources Git no longer declares
+      # — the desired state stops being the actual state, quietly.
+      prune: true
+      # Reverts manual kubectl edits. This is the control that makes "Git is the
+      # source of truth" true rather than aspirational: without it, a hotfix
+      # applied by hand survives until the next unrelated sync and then
+      # disappears without warning, which is the worst of both worlds.
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ApplyOutOfSyncOnly=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 3m
+
+  # The Secret is generated once and then owned by the cluster (see
+  # templates/secret.yaml). Without this, self-heal would rewrite the password
+  # on every sync and break the running database.
+  ignoreDifferences:
+    - group: ''
+      kind: Secret
+      name: order-platform-db
+      jsonPointers:
+        - /data/password
+
+  revisionHistoryLimit: 10

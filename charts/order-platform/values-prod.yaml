@@ -1,0 +1,80 @@
+# order-prod — MANUAL sync.
+#
+# Nothing writes to this file automatically. Promotion is a pull request that
+# copies the tags from values-dev.yaml into this one; after it merges, the sync
+# is triggered by hand in Argo CD. That manual step is the release gate, and it
+# is the whole reason this environment exists in the demo.
+#
+# The tags below therefore lag values-dev.yaml on purpose. They are what is
+# running in production, not what was built most recently.
+
+image:
+  registry: order-platform
+  pullPolicy: IfNotPresent
+
+api:
+  image:
+    repository: order-api
+    tag: "local"
+  # Ignored while autoscaling is on — the HPA owns the replica count. Kept as
+  # the value the deployment starts from before the HPA's first decision.
+  replicas: 2
+  resources:
+    requests:
+      cpu: 300m
+      memory: 640Mi
+    limits:
+      memory: 1Gi
+  env:
+    logLevelRoot: INFO
+    logLevelApp: INFO
+    # Empty on purpose — no `dev` profile, so Flyway never sees classpath:db/seed
+    # and production starts with no demo catalogue. Seeding a production
+    # database from a migration bundled in the image is how test data ends up in
+    # front of customers.
+    #
+    # The consequence is that scripts/smoke-test.ps1 will report an empty
+    # catalogue against prod. That is the correct result, not a broken test.
+    springProfiles: ""
+    maxWriteAttempts: 10
+    # Two replicas each holding ten connections, plus room for migrations,
+    # stays well inside PostgreSQL's default limit of 100. Pool size is sized
+    # against the database's capacity, not against CPU count.
+    dbPoolSize: 10
+
+web:
+  image:
+    repository: order-web
+    tag: "local"
+  replicas: 2
+
+postgres:
+  enabled: true
+  storage:
+    size: 5Gi
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      memory: 768Mi
+
+ingress:
+  enabled: true
+  className: nginx
+  host: order-prod.127.0.0.1.nip.io
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  # With minReplicas 2, this permits exactly one voluntary eviction at a time —
+  # so a node drain rolls rather than empties the service.
+  minAvailable: 1
+
+topologySpread:
+  enabled: true

@@ -1,0 +1,64 @@
+{{- $fullname := include "order-platform.fullname" . }}
+{{- if .Values.autoscaling.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $fullname }}-api
+  labels:
+    {{- include "order-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $fullname }}-api
+  minReplicas: {{ .Values.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          # Utilization is a percentage of the *request*, not the limit. The
+          # api container deliberately has no CPU limit, so this is the only
+          # meaningful CPU target it could have.
+          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+  behavior:
+    scaleDown:
+      # Five minutes of sustained low usage before removing a pod. The default
+      # is aggressive enough to remove capacity during a lull and then have to
+      # add it back thirty seconds later, which costs more than it saves.
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+    scaleUp:
+      # No stabilization window: adding capacity late is the expensive
+      # direction, and an unnecessary pod is far cheaper than a queue.
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 30
+{{- end }}
+---
+{{- if .Values.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-api
+  labels:
+    {{- include "order-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  # Protects against *voluntary* disruption only — a node drain during an
+  # upgrade, not a node dying. Without it, draining a node can evict every
+  # replica at once even though the rolling update strategy would never have
+  # allowed that.
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "order-platform.selectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+{{- end }}

@@ -1,0 +1,178 @@
+{{- $fullname := include "order-platform.fullname" . }}
+{{- $name := printf "%s-api" $fullname }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  # Deliberately NOT prefixed with the release name, unlike every other object
+  # in this chart.
+  #
+  # The web image's nginx.conf hard-codes `upstream order-api`, and nginx
+  # resolves upstream names at start-up: if the name does not exist the process
+  # exits with [emerg] rather than serving and returning 502. Prefixing this
+  # Service therefore crash-loops the web pod — which is exactly what happened
+  # the first time this chart was deployed.
+  #
+  # The alternative is to template the upstream into the image at runtime with
+  # envsubst, which needs a writable /etc/nginx and makes the container behave
+  # differently under Kubernetes than under Compose. Fixing the name here keeps
+  # one image that is genuinely identical everywhere, at the cost of one release
+  # per namespace — which is the deployment model anyway, since dev and prod are
+  # separate namespaces.
+  name: order-api
+  labels:
+    {{- include "order-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "order-platform.selectorLabels" (dict "root" . "component" "api") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "order-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  # Always set, even when the HPA owns the count afterwards.
+  #
+  # Omitting it under autoscaling looks right and is a trap: a Deployment with
+  # no `replicas` defaults to ONE, so the very first rollout comes up at one
+  # replica and only reaches minReplicas once the HPA has metrics and has acted.
+  # With no metrics-server — or during the window before it reports — production
+  # sits at half capacity with nothing obviously wrong.
+  #
+  # The correct pairing is to set it here for creation and tell Argo CD to
+  # ignore the field afterwards, which app-prod.yaml does via ignoreDifferences.
+  # Without that half, Argo CD's self-heal would reset the count on every sync
+  # and undo whatever the autoscaler just decided.
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      {{- include "order-platform.selectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0     # never drop below the current capacity
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- include "order-platform.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+      annotations:
+        # Rolls the pods when the database credential changes. Without it, a
+        # rotated Secret is mounted only by pods that happen to restart later,
+        # so the fleet ends up split across two passwords.
+        checksum/db-secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      # 45 seconds: `server.shutdown: graceful` lets Spring finish in-flight
+      # requests, and the default 30 is shorter than a slow request plus the
+      # time it takes kube-proxy to stop sending new ones.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: {{ .Values.securityContext.runAsNonRoot }}
+        # Numeric, and stated here rather than inherited from the image.
+        # `runAsNonRoot: true` alone rejects any image whose USER is a name —
+        # Kubernetes cannot prove a name is not root, so the pod never starts
+        # and the error mentions "non-numeric user" rather than the Dockerfile.
+        runAsUser: {{ .Values.api.runAsUser }}
+        runAsGroup: {{ .Values.api.runAsGroup }}
+        fsGroup: {{ .Values.api.runAsGroup }}
+        seccompProfile:
+          {{- toYaml .Values.securityContext.seccompProfile | nindent 10 }}
+      {{- if .Values.topologySpread.enabled }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          # ScheduleAnyway, not DoNotSchedule. On a cluster with fewer nodes
+          # than replicas the strict version leaves pods Pending forever, which
+          # turns a resilience control into an outage.
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "order-platform.selectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+      {{- end }}
+      containers:
+        - name: api
+          image: {{ include "order-platform.image" (dict "registry" .Values.image.registry "repository" .Values.api.image.repository "tag" .Values.api.image.tag) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: {{ .Values.securityContext.allowPrivilegeEscalation }}
+            readOnlyRootFilesystem: {{ .Values.securityContext.readOnlyRootFilesystem }}
+            capabilities:
+              {{- toYaml .Values.securityContext.capabilities | nindent 14 }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: DB_URL
+              value: jdbc:postgresql://{{ $fullname }}-postgres:5432/{{ .Values.postgres.database }}
+            - name: DB_USERNAME
+              value: {{ .Values.postgres.username | quote }}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.existingSecret }}
+                  key: password
+            - name: DB_POOL_SIZE
+              value: {{ .Values.api.env.dbPoolSize | quote }}
+            - name: ORDERS_MAX_WRITE_ATTEMPTS
+              value: {{ .Values.api.env.maxWriteAttempts | quote }}
+            - name: LOG_LEVEL_ROOT
+              value: {{ .Values.api.env.logLevelRoot | quote }}
+            - name: LOG_LEVEL_APP
+              value: {{ .Values.api.env.logLevelApp | quote }}
+            {{- with .Values.api.env.springProfiles }}
+            - name: SPRING_PROFILES_ACTIVE
+              value: {{ . | quote }}
+            {{- end }}
+          # Three probes, three different questions.
+          #
+          # startup  — "has it finished booting?" A JVM plus Flyway migrations
+          #            takes far longer than a steady-state health check should
+          #            tolerate. Without this, liveness would kill the pod
+          #            mid-migration and it would never start.
+          # readiness— "can it serve traffic now?" Includes the database, so a
+          #            pod that cannot reach PostgreSQL leaves the Service.
+          # liveness — "is the process wedged?" Deliberately does NOT include
+          #            the database: a database blip would otherwise restart
+          #            every replica at once and turn it into an outage.
+          startupProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 3
+            failureThreshold: 40      # up to two minutes to boot and migrate
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          volumeMounts:
+            # A read-only root filesystem still needs somewhere to write. The
+            # JVM wants /tmp for its hsperfdata and any temp files; an emptyDir
+            # gives it that without making the whole filesystem writable.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi

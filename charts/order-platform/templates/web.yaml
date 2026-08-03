@@ -1,0 +1,118 @@
+{{- $fullname := include "order-platform.fullname" . }}
+{{- $name := printf "%s-web" $fullname }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  # Unprefixed for symmetry with order-api, whose name is load-bearing (see the
+  # note there). One release per namespace is the deployment model.
+  name: order-web
+  labels:
+    {{- include "order-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "order-platform.selectorLabels" (dict "root" . "component" "web") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "order-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  replicas: {{ .Values.web.replicas }}
+  selector:
+    matchLabels:
+      {{- include "order-platform.selectorLabels" (dict "root" . "component" "web") | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- include "order-platform.labels" . | nindent 8 }}
+        app.kubernetes.io/component: web
+    spec:
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsNonRoot: {{ .Values.securityContext.runAsNonRoot }}
+        # See the note in api.yaml — a non-numeric USER in the image makes
+        # runAsNonRoot reject the pod outright.
+        runAsUser: {{ .Values.web.runAsUser }}
+        runAsGroup: {{ .Values.web.runAsGroup }}
+        fsGroup: {{ .Values.web.runAsGroup }}
+        seccompProfile:
+          {{- toYaml .Values.securityContext.seccompProfile | nindent 10 }}
+      {{- if .Values.topologySpread.enabled }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "order-platform.selectorLabels" (dict "root" . "component" "web") | nindent 14 }}
+      {{- end }}
+      containers:
+        - name: web
+          image: {{ include "order-platform.image" (dict "registry" .Values.image.registry "repository" .Values.web.image.repository "tag" .Values.web.image.tag) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: {{ .Values.securityContext.allowPrivilegeEscalation }}
+            readOnlyRootFilesystem: {{ .Values.securityContext.readOnlyRootFilesystem }}
+            capabilities:
+              {{- toYaml .Values.securityContext.capabilities | nindent 14 }}
+          ports:
+            - name: http
+              containerPort: 8080     # non-root nginx cannot bind 80
+          # /healthz answers "is nginx serving?" and deliberately does not
+          # proxy to the API. Folding the backend into this probe would restart
+          # the web pod because of a backend problem it cannot fix.
+          #
+          # No `host:` field. The Compose healthcheck for this container has to
+          # say 127.0.0.1 — it runs *inside* the container, where `localhost`
+          # resolves to ::1 first and nginx listens on IPv4 only. A Kubernetes
+          # httpGet probe is the opposite situation: the kubelet dials the pod
+          # from outside, so `host: 127.0.0.1` would point it at the node's own
+          # loopback and every probe would fail against a healthy pod.
+          #
+          # Same words, opposite meaning, because the probe runs somewhere else.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.web.resources | nindent 12 }}
+          volumeMounts:
+            # nginx writes its pid and its proxy buffers. With a read-only root
+            # filesystem those need real mounts, or the container starts and
+            # then fails on the first request that needs buffering — which is
+            # worse than failing at start-up.
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+            - name: nginx-run
+              mountPath: /var/run
+      volumes:
+        - name: nginx-cache
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: nginx-run
+          emptyDir:
+            sizeLimit: 8Mi

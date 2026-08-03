@@ -1,0 +1,63 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: order-platform-prod
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: order-platform
+
+  source:
+    repoURL: https://github.com/Max2535/order-platform-gitops.git
+    targetRevision: main
+    path: charts/order-platform
+    helm:
+      valueFiles:
+        - values-prod.yaml
+      ignoreMissingValueFiles: false
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: order-prod
+
+  # No `automated` block. That absence IS the release gate.
+  #
+  # Argo CD will show this Application as OutOfSync the moment the merged
+  # values-prod.yaml differs from the cluster, and then wait. Somebody has to
+  # look at the diff and press Sync. Promotion is therefore: open a PR copying
+  # the image tags from values-dev.yaml into values-prod.yaml, get it reviewed,
+  # merge, then sync.
+  #
+  # The reason to keep it manual in a demo is that it is the question an
+  # interviewer asks — "so anything merged goes straight to production?" — and
+  # the honest answer needs to be visible in the configuration rather than
+  # promised in a README.
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+      - ApplyOutOfSyncOnly=true
+    retry:
+      limit: 2
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m
+
+  ignoreDifferences:
+    - group: ''
+      kind: Secret
+      name: order-platform-db
+      jsonPointers:
+        - /data/password
+    # The HPA owns the replica count here. Without this, every sync would reset
+    # spec.replicas to the chart's value and undo whatever the autoscaler just
+    # decided — the classic GitOps-versus-HPA fight, which looks like the
+    # deployment "randomly scaling down under load".
+    - group: apps
+      kind: Deployment
+      name: order-platform-api
+      jsonPointers:
+        - /spec/replicas
+
+  revisionHistoryLimit: 10

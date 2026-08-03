@@ -1,0 +1,128 @@
+# Defaults shared by every environment.
+#
+# Anything that differs between dev and prod lives in values-dev.yaml or
+# values-prod.yaml, never behind a conditional in a template. Templates that
+# branch on environment names become impossible to read once there are three
+# environments, and the branching hides what any one of them actually deploys.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Rewritten by CI (stage 10). Both images always move together — they are built
+# from one commit and there is no version skew to model.
+image:
+  registry: ghcr.io/Max2535
+  pullPolicy: IfNotPresent
+
+api:
+  image:
+    repository: order-api
+    tag: ""            # set per environment
+  # Matches the numeric USER in backend/Dockerfile. Stated here as well so the
+  # non-root guarantee is enforced by the pod spec and does not depend on the
+  # image being built the way it is supposed to be — defence in depth, and it
+  # makes the requirement visible to whoever reads the chart.
+  runAsUser: 10001
+  runAsGroup: 10001
+  replicas: 1
+  # Requests are what the scheduler places on; limits are the ceiling.
+  #
+  # No CPU limit, deliberately. The JVM is bursty at start-up, and a CPU limit
+  # throttles it via CFS quota rather than queueing it — the pod then takes
+  # longer to become ready, which under load is exactly backwards. Memory has a
+  # hard limit because memory is not compressible: exceeding it must kill the
+  # pod rather than degrade the node.
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      memory: 768Mi
+  env:
+    logLevelRoot: INFO
+    logLevelApp: INFO
+    maxWriteAttempts: 10
+    dbPoolSize: 10
+    # Spring profile. `dev` adds classpath:db/seed to the Flyway locations, so
+    # the demo catalogue is created; any other value leaves the database empty.
+    #
+    # This is the one thing about the deployment that is not visible in the
+    # manifests, and forgetting it is how the dev namespace came up with a
+    # working application and an empty product list.
+    springProfiles: ""
+
+web:
+  image:
+    repository: order-web
+    tag: ""            # set per environment
+  # 101 is the nginx user in the official Alpine image; see frontend/Dockerfile.
+  runAsUser: 101
+  runAsGroup: 101
+  replicas: 1
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+postgres:
+  enabled: true
+  image: postgres:17-alpine
+  database: orders
+  username: orders
+  # Read from a pre-existing Secret rather than templated in.
+  #
+  # Generating it here with randAlphaNum would produce a NEW password on every
+  # `helm upgrade`, because templates are re-rendered from scratch each time.
+  # PostgreSQL only applies POSTGRES_PASSWORD when it initialises an empty data
+  # directory, so the application would start failing authentication against a
+  # database that still has the old one — at upgrade time, with a stack trace
+  # that says nothing about Helm.
+  existingSecret: order-platform-db
+  storage:
+    size: 2Gi
+    # Empty means the cluster default. kind provides rancher.io/local-path.
+    storageClassName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 192Mi
+    limits:
+      memory: 512Mi
+
+ingress:
+  enabled: true
+  className: nginx
+  host: ""            # set per environment
+  annotations: {}
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+
+# Applied to every workload in the chart. Kubernetes does not enforce any of
+# this by default, and an image scan will not catch a container running as root
+# because the image is fine — it is the Deployment that decides.
+securityContext:
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+
+# Spread replicas across nodes so losing one node does not take the service
+# with it. ScheduleAnyway rather than DoNotSchedule: on a single-node cluster
+# the strict version leaves the second replica Pending forever, which turns a
+# resilience feature into an outage.
+topologySpread:
+  enabled: false

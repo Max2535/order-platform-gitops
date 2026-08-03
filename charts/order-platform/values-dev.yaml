@@ -1,0 +1,63 @@
+# order-dev — auto-synced by Argo CD.
+#
+# CI (stage 10) rewrites the two image tags in this file and pushes. That commit
+# is the deployment; nothing else in here changes per build.
+
+image:
+  # Overridden to a local reference because there is no GitHub account wired up
+  # yet, and the images are side-loaded into kind with `kind load docker-image`.
+  # With CI connected this becomes ghcr.io/<owner> and the tags below become
+  # <branch>-<sha>.
+  registry: order-platform
+  # Never Always: with a locally loaded image there is nothing to pull from, and
+  # Always would leave the pod in ImagePullBackOff.
+  pullPolicy: IfNotPresent
+
+api:
+  image:
+    repository: order-api
+    tag: "local"
+  replicas: 1
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      memory: 768Mi
+  env:
+    # Debug logging in dev only. In prod it is both noisy and a way to get
+    # request data into a log aggregator that was not scoped for it.
+    logLevelRoot: INFO
+    logLevelApp: DEBUG
+    maxWriteAttempts: 10
+    dbPoolSize: 10
+    # Loads the demo catalogue via classpath:db/seed. Dev is meant to be
+    # usable the moment it comes up.
+    springProfiles: "dev"
+
+web:
+  image:
+    repository: order-web
+    tag: "local"
+  replicas: 1
+
+postgres:
+  enabled: true
+  storage:
+    size: 2Gi
+
+ingress:
+  enabled: true
+  className: nginx
+  # nip.io resolves *.127.0.0.1.nip.io to 127.0.0.1 over public DNS, so this
+  # needs no hosts-file edit and no administrator rights.
+  host: order-dev.127.0.0.1.nip.io
+
+# Off in dev: one replica cannot be spread, and an HPA on a single-replica
+# service with no load is just a controller with nothing to do.
+autoscaling:
+  enabled: false
+podDisruptionBudget:
+  enabled: false
+topologySpread:
+  enabled: false
