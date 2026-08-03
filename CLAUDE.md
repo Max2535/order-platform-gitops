@@ -110,9 +110,21 @@ applied with `kubectl`, not something Argo CD syncs.
 - **`api.env.springProfiles` controls the demo seed data.** `dev` loads
   `classpath:db/seed`; prod is deliberately empty. An empty catalogue in prod is
   the correct result, not a broken deployment.
-- **The database Secret is generated once and preserved with `lookup`.**
-  Regenerating it on upgrade hands the application a password the database never
-  adopted. Both Applications carry an `ignoreDifferences` entry for it.
+- **`lookup` does not work under Argo CD, and the Secret is not preserved by
+  it.** Manifests are rendered by the repo-server, which has no cluster
+  connection, so `lookup` returns empty on every render and `templates/secret.yaml`
+  emits a fresh `randAlphaNum 24` each time. What actually preserves the
+  password is the Applications' `ignoreDifferences` entry for `/data/password`
+  **plus** `RespectIgnoreDifferences=true`, which substitutes the live value
+  into the target manifest before applying. Both halves are required. The
+  `lookup` branch only matters for `helm upgrade` run directly.
+- **A sync operation does not inherit `spec.syncPolicy.syncOptions`.** The Argo
+  CD UI and the `argocd` CLI copy them into the operation; a raw
+  `kubectl patch` of `.operation` does not, and nothing warns. Syncing that way
+  without repeating the options runs with `RespectIgnoreDifferences` off,
+  regenerates the database password, and reports success — the running pods
+  survive because they read the password at admission, so only the next pod
+  crash-loops. Always repeat the options, or use the UI.
 
 ## Checking a change
 
