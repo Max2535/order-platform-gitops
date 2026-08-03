@@ -37,6 +37,12 @@ spec:
     syncOptions:
       - CreateNamespace=true
       - ApplyOutOfSyncOnly=true
+      # ignoreDifferences governs the DIFF, not the SYNC. Without this option a
+      # sync happily applies the very fields the diff was told to ignore — which
+      # is how the generated database password got overwritten with a fresh one
+      # while PostgreSQL kept the old, leaving every new pod in CrashLoopBackOff
+      # on "password authentication failed" and nothing OutOfSync to explain it.
+      - RespectIgnoreDifferences=true
     retry:
       limit: 2
       backoff:
